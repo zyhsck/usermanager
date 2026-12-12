@@ -111,7 +111,7 @@ def login():
     # 检查是否是OAuth流程
     is_oauth = request.args.get('oauth') == '1'
     
-    if request.method == "GET":
+    if request.method in ("GET", "HEAD"):
         return render_template('login.html', is_oauth=is_oauth)
     elif request.method == "POST":
         username = request.form.get("username")
@@ -170,7 +170,7 @@ def login():
 
 @app.route('/signup', methods=["GET", "POST"])
 def signup():
-    if request.method == "GET":
+    if request.method in ("GET", "HEAD"):
         return render_template('sign.html')
     elif request.method == "POST":
         if not app.config.get('ALLOW_REGISTRATION', True):
@@ -207,7 +207,7 @@ def apply():
     if not session.get("IsLogin"):
         return redirect(url_for("login"))
 
-    if request.method == "GET":
+    if request.method in ("GET", "HEAD"):
         return render_template('apply.html')
     elif request.method == "POST":
         username = session.get("username")
@@ -229,7 +229,7 @@ def apply_change():
         return redirect(url_for("home"))
 
     apply_list = UserApply.query.all()
-    if request.method == "GET":
+    if request.method in ("GET", "HEAD"):
         return render_template('apply_change.html', apply_list=list(reversed(apply_list)))
     elif request.method == "POST":
         username = request.form.get("username")
@@ -511,7 +511,7 @@ def manage_oauth_clients():
     username = session.get("username")
     
     try:
-        if request.method == 'GET':
+        if request.method in ('GET', 'HEAD'):
             # 获取用户的OAuth客户端列表
             success, message, clients = UserInformation.manage_oauth_client('list', created_by=username)
             client_id = request.args.get('client_id')
@@ -710,7 +710,7 @@ def handle_user_data():
                 return jsonify({"error": "使用server_token时必须提供username"}), 400
 
     try:
-        if request.method == 'GET':
+        if request.method in ('GET', 'HEAD'):
             # 获取数据
             data_key = request.args.get('key')
             # 获取查询参数
