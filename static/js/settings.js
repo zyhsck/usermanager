@@ -12,6 +12,21 @@ async function saveProfile() {
         const data = await response.json();
         if (response.ok) {
             showMessage('success', data.message);
+            if (data.usericon_url) {
+                const old = document.getElementById('avatarPreview') || document.getElementById('avatarPlaceholder');
+                if (old) {
+                    const img = document.createElement('img');
+                    img.id = 'avatarPreview';
+                    img.src = data.usericon_url + '?t=' + Date.now();
+                    img.alt = '头像';
+                    img.className = 'avatar-preview';
+                    img.style.width = '64px';
+                    img.style.height = '64px';
+                    old.replaceWith(img);
+                }
+            }
+            const pwd = form.querySelector('[name="password"]');
+            if (pwd) pwd.value = '';
         } else {
             showMessage('error', data.error);
         }
@@ -26,7 +41,8 @@ async function saveServerConfig() {
     const formData = new FormData(form);
     const config = {};
     
-    // 处理基本配置
+    // 处理基本配置（与后端使用同一套扁平字段）
+    config.server_token = formData.get('server_token');
     config.server_name = formData.get('server_name');
     config.allow_registration = formData.get('allow_registration') === 'on';
     config.max_users = parseInt(formData.get('max_users'));
@@ -66,12 +82,33 @@ async function saveServerConfig() {
     }
 }
 
+// 发送测试邮件（先保存 SMTP 配置再点）
+async function testMailConfig() {
+    const to = (document.getElementById('mailTestTo').value || '').trim();
+    try {
+        const response = await fetch('/api/settings/mail/test', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ to })
+        });
+        const data = await response.json();
+        if (response.ok) {
+            showMessage('success', data.message);
+        } else {
+            showMessage('error', data.error);
+        }
+    } catch (error) {
+        showMessage('error', '发送测试邮件失败：' + error.message);
+    }
+}
+
 // OAuth客户端管理相关函数
 function showAddClientForm() {
     document.getElementById('formTitle').textContent = '添加新客户端';
     document.getElementById('clientId').value = '';
     document.getElementById('clientName').value = '';
     document.getElementById('redirectUri').value = '';
+    document.getElementById('clientActive').checked = true;
     document.getElementById('clientForm').style.display = 'block';
 }
 
@@ -89,6 +126,7 @@ async function editClient(clientId) {
             document.getElementById('clientId').value = clientId;
             document.getElementById('clientName').value = data.name;
             document.getElementById('redirectUri').value = data.redirect_uri;
+            document.getElementById('clientActive').checked = !!data.is_active;
             document.getElementById('clientForm').style.display = 'block';
         } else {
             showMessage('error', data.error);
@@ -121,6 +159,25 @@ async function deleteClient(clientId) {
     }
 }
 
+async function toggleClient(clientId, activate) {
+    try {
+        const response = await fetch('/api/oauth/clients', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ client_id: clientId, is_active: activate })
+        });
+        const data = await response.json();
+        if (response.ok) {
+            showMessage('success', activate ? '客户端已启用' : '客户端已停用');
+            location.reload();
+        } else {
+            showMessage('error', data.error);
+        }
+    } catch (error) {
+        showMessage('error', '切换客户端状态失败：' + error.message);
+    }
+}
+
 async function handleClientSubmit(event) {
     event.preventDefault();
     
@@ -130,7 +187,8 @@ async function handleClientSubmit(event) {
     
     const data = {
         name: formData.get('name'),
-        redirect_uri: formData.get('redirect_uri')
+        redirect_uri: formData.get('redirect_uri'),
+        is_active: formData.get('is_active') === 'on'
     };
     
     try {

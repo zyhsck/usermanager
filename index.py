@@ -6,7 +6,7 @@ import logging
 import os
 from uuid import uuid4
 from functools import wraps
-from common.config import load_server_config
+from common.Config import load_server_config
 
 # 配置日志
 logging.basicConfig(
@@ -43,7 +43,7 @@ app.jinja_env.install_gettext_callables(
 )
 
 # 加载配置
-from common.config import init_app
+from common.Config import init_app
 init_app(app)
 
 # 初始化数据库
@@ -65,11 +65,31 @@ def index():
 
 @app.before_request
 def sync_user_permission():
+    # 维护模式：普通用户只能访问登录/静态资源，管理员不受影响
+    if app.config.get('MAINTENANCE_MODE') and not session.get('admin'):
+        if request.endpoint not in ('static', 'login', 'set_language'):
+            message = app.config.get('MAINTENANCE_MESSAGE') or '系统正在维护，请稍后再试。'
+            return render_template('maintenance.html', message=message), 503
+
     if session.get("IsLogin") and session.get("username"):
         user_info = UserInformation.get_user_info(session["username"])
         if user_info:
             session["vip"] = user_info["vip"]
             session["admin"] = user_info["admin"]
+
+def notify_user(username, subject, body):
+    """用户填写了邮箱且开启邮件功能时发送通知，发送失败不影响业务。"""
+    if not app.config.get('MAIL_ENABLED'):
+        return
+    try:
+        info = UserInformation.get_user_info(username) or {}
+        email = info.get('email')
+        if email:
+            from common.mailer import send_mail
+            send_mail(app, subject, body, to=email)
+    except Exception as e:
+        logging.warning(f'发送通知邮件失败: {e}')
+
 
 @app.route('/set_language/<lang_code>')
 def set_language(lang_code):
@@ -98,15 +118,19 @@ def login():
         password = request.form.get("password")
         user_info = UserInformation.verify_user(username, password)
         if user_info:
-            redis_store = app.config.get('SESSION_REDIS')
-
             session["IsLogin"] = True
             session["username"] = user_info["username"]
             session["vip"] = user_info["vip"]
             session["admin"] = user_info["admin"]
 
-            session_id = request.cookies.get('session') or session.sid if hasattr(session, 'sid') else str(uuid4())
-            redis_store.set(f'user_session:{username}', session_id)
+            # Redis 为可选项：一体化部署默认没有 Redis，跳过即可
+            redis_store = app.config.get('SESSION_REDIS')
+            if redis_store:
+                try:
+                    session_id = request.cookies.get('session') or str(uuid4())
+                    redis_store.set(f'user_session:{username}', session_id)
+                except Exception as e:
+                    logging.warning(f'写入 Redis 会话失败（已忽略）: {e}')
 
             # 如果是OAuth流程，生成令牌并重定向
             if 'oauth_client_id' in session and 'oauth_redirect_uri' in session:
@@ -149,6 +173,11 @@ def signup():
     if request.method == "GET":
         return render_template('sign.html')
     elif request.method == "POST":
+        if not app.config.get('ALLOW_REGISTRATION', True):
+            return render_template('sign.html', error="当前系统已关闭注册"), 403
+        if len(UserInformation.get_users_name_list()) >= app.config.get('MAX_USERS', 1000):
+            return render_template('sign.html', error="用户数量已达上限，无法注册"), 403
+
         username = request.form.get("username")
         password = request.form.get("password")
         response, back_text = UserInformation.store_user(username, password)
@@ -186,6 +215,8 @@ def apply():
         reason = request.form.get("reason")
         response, back_text = UserApply.push_apply(username, permission, reason)
         if response:
+            notify_user(username, '权限申请已提交',
+                        f'你提交的 {permission} 权限申请已收到，请等待管理员审核。\n申请理由：{reason}')
             return render_template('apply.html', success=back_text)
         else:
             return render_template('apply.html', error=back_text)
@@ -218,6 +249,8 @@ def apply_change():
             return render_template('apply_change.html', apply_list=apply_list, error=f"操作失败: {e}")
 
         if response:
+            verb = '通过' if str(status).lower() in ('true', '1') else '拒绝'
+            notify_user(username, '权限申请审核结果', f'你对 {permission} 权限的申请已{verb}。')
             return render_template('apply_change.html', apply_list=apply_list, success=back_text)
         else:
             return render_template('apply_change.html', apply_list=apply_list, error=back_text)
@@ -360,11 +393,12 @@ def setting():
     except Exception as e:
         logging.error(f"获取OAuth客户端列表失败: {e}")
     
-    # 如果是管理员，获取服务器配置
+    # 如果是管理员，获取服务器配置（与 init_app 共用同一套配置键）
     server_config = None
     if session.get("admin"):
         try:
-            server_config = UserInformation.get_server_info()
+            from common.Config import get_server_settings
+            server_config = get_server_settings()
         except Exception as e:
             logging.error(f"获取服务器配置失败: {e}")
     
@@ -388,8 +422,18 @@ def update_profile():
             if 'usericon' in request.files:
                 file = request.files['usericon']
                 if file and file.filename:
-                    filename = secure_filename(file.filename)
-                    file.save(os.path.join('static/uploads', filename))
+                    ext = os.path.splitext(secure_filename(file.filename))[1].lower()
+                    if ext not in ('.png', '.jpg', '.jpeg', '.gif', '.webp'):
+                        return jsonify({"error": "头像仅支持 png/jpg/jpeg/gif/webp 格式"}), 400
+                    file.seek(0, os.SEEK_END)
+                    size = file.tell()
+                    file.seek(0)
+                    if size > 5 * 1024 * 1024:
+                        return jsonify({"error": "头像不能超过 5MB"}), 400
+                    filename = f'{uuid4().hex}{ext}'
+                    upload_dir = os.path.join(app.root_path, 'static', 'uploads')
+                    os.makedirs(upload_dir, exist_ok=True)
+                    file.save(os.path.join(upload_dir, filename))
                     profile_data['usericon_url'] = f'/static/uploads/{filename}'
             # 获取其他表单数据
             profile_data.update(request.form.to_dict())
@@ -400,13 +444,20 @@ def update_profile():
         else:
             profile_data = request.form.to_dict()
         
+        # 设置页的密码输入框：有值则单独更新密码
+        new_password = (profile_data.pop('password', '') or '').strip()
+        if new_password:
+            ok, msg = UserInformation.update_password(username, new_password)
+            if not ok:
+                return jsonify({"error": msg}), 400
+
         # 确保 profile_data 不为空
         if not profile_data:
-            return jsonify({"error": "没有提供要更新的数据"}), 400
-        
+            return jsonify({"message": msg if new_password else "没有提供要更新的数据"})
+
         success, message = UserInformation.update_user_profile(username, profile_data)
         if success:
-            return jsonify({"message": message})
+            return jsonify({"message": message, "usericon_url": profile_data.get('usericon_url')})
         return jsonify({"error": message}), 400
         
     except Exception as e:
@@ -419,52 +470,37 @@ def update_server_config():
         return jsonify({"error": "未授权"}), 403
     
     try:
-        config = request.json
-        
-        # 更新服务器配置
-        from common.config import Config
-        
-        # 更新应用配置
-        if 'app_settings' in config:
-            app_settings = config['app_settings']
-            Config.update_app_config(
-                debug=app_settings.get('debug'),
-                secret_key=app_settings.get('secret_key'),
-                session_lifetime=app_settings.get('session_lifetime')
-            )
-        
-        # 更新数据库配置
-        if 'database_settings' in config:
-            db_settings = config['database_settings']
-            Config.update_db_config(
-                db_url=db_settings.get('db_url'),
-                db_pool_size=db_settings.get('pool_size')
-            )
-        
-        # 更新SMTP设置
-        if 'smtp_settings' in config:
-            smtp = config['smtp_settings']
-            Config.update_smtp_config(
-                server=smtp.get('server'),
-                port=smtp.get('port'),
-                username=smtp.get('username'),
-                password=smtp.get('password') if smtp.get('password') != '********' else None,
-                use_tls=smtp.get('use_tls', False),
-                from_email=smtp.get('from_email')
-            )
-        
-        # 更新Redis配置
-        if 'redis_settings' in config:
-            redis = config['redis_settings']
-            Config.update_redis_config(
-                url=redis.get('url'),
-                password=redis.get('password') if redis.get('password') != '********' else None
-            )
-        
-        return jsonify({"message": "服务器配置已更新"})
-        
+        data = request.json or {}
+        from common.Config import apply_server_settings
+        ok, message = apply_server_settings(app, data)
+        if not ok:
+            return jsonify({"error": message}), 400
+        return jsonify({"message": message})
+
     except Exception as e:
         logging.error(f"更新服务器配置失败: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/settings/mail/test', methods=['POST'])
+def test_mail_config():
+    """发送一封测试邮件，验证 SMTP 配置是否可用。"""
+    if not session.get("IsLogin") or not session.get("admin"):
+        return jsonify({"error": "未授权"}), 403
+
+    try:
+        from common.mailer import send_mail
+        data = request.json or {}
+        target = (data.get('to') or '').strip() or app.config.get('MAIL_DEFAULT_SENDER') or app.config.get('MAIL_USERNAME')
+        if not target:
+            return jsonify({"error": "请填写测试收件人邮箱，或先设置发件人邮箱"}), 400
+        ok, message = send_mail(app, '用户管理系统 - 测试邮件',
+                                '如果你收到这封邮件，说明 SMTP 配置正确。', to=target)
+        if not ok:
+            return jsonify({"error": message}), 400
+        return jsonify({"message": message})
+    except Exception as e:
+        logging.error(f"测试邮件失败: {e}")
         return jsonify({"error": str(e)}), 500
 
 @app.route('/api/oauth/clients', methods=['GET', 'POST', 'PUT', 'DELETE'])
@@ -478,6 +514,18 @@ def manage_oauth_clients():
         if request.method == 'GET':
             # 获取用户的OAuth客户端列表
             success, message, clients = UserInformation.manage_oauth_client('list', created_by=username)
+            client_id = request.args.get('client_id')
+            if client_id:
+                for client in clients or []:
+                    if client.client_id == client_id:
+                        return jsonify({
+                            'client_id': client.client_id,
+                            'name': client.name,
+                            'redirect_uri': client.redirect_uri,
+                            'is_active': client.is_active,
+                            'created_at': client.created_at.strftime('%Y-%m-%d %H:%M:%S'),
+                        })
+                return jsonify({"error": "客户端不存在"}), 404
             if success:
                 client_list = []
                 for client in clients:
@@ -1302,5 +1350,63 @@ CORS(app, resources={
     r"/api/*": {"origins": "*"}
 })
 
+def bootstrap_admin():
+    """首次启动自动建表并创建管理员账号（一体化部署无需手工初始化）。"""
+    import secrets
+    import string
+    from common.Config import INSTANCE_DIR
+
+    admin_name = os.environ.get('ADMIN_USERNAME', 'admin').strip() or 'admin'
+    admin_pwd = os.environ.get('ADMIN_PASSWORD', '').strip()
+    cred_file = INSTANCE_DIR / 'INITIAL_ADMIN.txt'
+
+    with app.app_context():
+        db.create_all()
+        if UserInformation.get_user_info(admin_name):
+            return
+
+        if not admin_pwd and cred_file.exists():
+            for line in cred_file.read_text(encoding='utf-8').splitlines():
+                if line.startswith('PASSWORD='):
+                    admin_pwd = line.split('=', 1)[1].strip()
+                    break
+        if not admin_pwd:
+            alphabet = string.ascii_letters + string.digits
+            admin_pwd = ''.join(secrets.choice(alphabet) for _ in range(16))
+
+        ok, msg = UserInformation.store_user(
+            admin_name, admin_pwd, is_vip=True, is_admin=True
+        )
+        if not ok:
+            logging.error(f'自动创建管理员失败: {msg}')
+            return
+
+        port = os.environ.get('PORT', '5004')
+        cred_file.write_text(
+            f'USERNAME={admin_name}\nPASSWORD={admin_pwd}\n'
+            f'URL=http://127.0.0.1:{port}\n',
+            encoding='utf-8',
+        )
+        try:
+            cred_file.chmod(0o600)
+        except Exception:
+            pass
+        print('\n' + '=' * 58)
+        print('  首次启动完成：管理员账号已自动创建')
+        print(f'  用户名: {admin_name}')
+        print(f'  密码  : {admin_pwd}')
+        print(f'  凭据文件: {cred_file}')
+        print('  登录后请立即在设置中修改密码')
+        print('=' * 58 + '\n')
+
+
+if os.environ.get('AUTO_BOOTSTRAP', '1') != '0':
+    bootstrap_admin()
+
 if __name__ == '__main__':
-    app.run(port=5004, debug=True)
+    app.run(
+        host=os.environ.get('HOST', '127.0.0.1'),
+        port=int(os.environ.get('PORT', '5004')),
+        debug=os.environ.get('FLASK_DEBUG', '0') == '1',
+        use_reloader=False,
+    )

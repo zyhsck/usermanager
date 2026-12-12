@@ -8,7 +8,7 @@
 """
 
 from flask import Flask
-from common.config import config
+from common.Config import config
 from common.db_setup import db
 from sqlalchemy import inspect, text
 import logging

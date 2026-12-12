@@ -1,14 +1,22 @@
 {
   "smtp_settings": {
+    "enabled": false,
     "server": "",
     "port": 587,
     "username": "",
+    "password": "",
     "use_tls": true,
-    "from_email": "",
-    "enabled": false
+    "from_email": ""
   },
   "server_settings": {
     "port": 5004,
     "server_token": "zyhisgood"
-  }
+  },
+  "server_name": "User Management System",
+  "allow_registration": true,
+  "max_users": 1000,
+  "session_timeout": 86400,
+  "log_level": "info",
+  "maintenance_mode": false,
+  "maintenance_message": ""
 }

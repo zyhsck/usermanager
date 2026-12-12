@@ -4,7 +4,7 @@ import time
 from datetime import datetime, timedelta
 from .UserInformation import UserInformation
 from .oauth_models import OAuthClient
-from .config import get_config
+from .Config import get_config
 
 class TokenError(Exception):
     """Token相关错误的基类"""
@@ -32,7 +32,7 @@ class TokenManager:
         return {
             'token_expiration': config.OAUTH_TOKEN_EXPIRES.total_seconds(),
             'refresh_token_expiration': config.OAUTH_REFRESH_TOKEN_EXPIRES.total_seconds(),
-            'token_length': config.OAUTH_TOKEN_LENGTH
+            'token_length': getattr(config, 'OAUTH_TOKEN_LENGTH', 32)
         }
 
     @classmethod

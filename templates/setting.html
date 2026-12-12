@@ -51,9 +51,9 @@
                             <td>
                                 <div class="avatar-container">
                                     {% if user_info.usericon_url %}
-                                    <img style="width: 64px; height: 64px" src="{{ user_info.usericon_url }}" alt="头像" class="avatar-preview">
+                                    <img style="width: 64px; height: 64px" src="{{ user_info.usericon_url }}" alt="头像" class="avatar-preview" id="avatarPreview">
                                     {% else %}
-                                    <div class="avatar-placeholder">无头像</div>
+                                    <div class="avatar-placeholder" id="avatarPlaceholder">无头像</div>
                                     {% endif %}
                                     <input type="file" name="usericon" id="usericon">
                                 </div>
@@ -132,6 +132,13 @@
                         </tr>
                     </thead>
                     <tbody>
+                        <tr>
+                            <td>服务器令牌</td>
+                            <td>服务器间 API 调用使用的管理员令牌</td>
+                            <td>
+                                <input type="password" name="server_token" value="{{ server_config.server_token }}" placeholder="留空表示不修改">
+                            </td>
+                        </tr>
                         <tr>
                             <td>服务器名称</td>
                             <td>系统显示的服务器名称</td>
@@ -253,9 +260,17 @@
                                 <input type="email" name="smtp_settings.from_email" value="{{ server_config.smtp_settings.from_email }}">
                             </td>
                         </tr>
+                        <tr>
+                            <td>测试收件人</td>
+                            <td>留空则发送到发件人邮箱</td>
+                            <td>
+                                <input type="email" id="mailTestTo" name="mail_test_to" placeholder="用于发送测试邮件">
+                            </td>
+                        </tr>
                     </tbody>
                 </table>
                 <button type="button" onclick="saveServerConfig()">{{ _("保存服务器设置") }}</button>
+                <button type="button" onclick="testMailConfig()">发送测试邮件</button>
             </form>
         </div>
         {% endif %}
@@ -271,6 +286,7 @@
                                 <th>客户端名称</th>
                                 <th>客户端ID</th>
                                 <th>重定向URI</th>
+                                <th>状态</th>
                                 <th>操作</th>
                             </tr>
                         </thead>
@@ -280,8 +296,10 @@
                                 <td>{{ client.name }}</td>
                                 <td>{{ client.client_id }}</td>
                                 <td>{{ client.redirect_uri }}</td>
+                                <td>{{ '启用' if client.is_active else '停用' }}</td>
                                 <td>
                                     <button onclick="editClient('{{ client.client_id }}')" class="edit-btn">编辑</button>
+                                    <button onclick="toggleClient('{{ client.client_id }}', {{ 'false' if client.is_active else 'true' }})" class="edit-btn">{{ '停用' if client.is_active else '启用' }}</button>
                                     <button onclick="deleteClient('{{ client.client_id }}')" class="delete-btn">删除</button>
                                 </td>
                             </tr>
@@ -302,6 +320,9 @@
                         <div class="form-group">
                             <label for="redirectUri">重定向URI:</label>
                             <input type="url" id="redirectUri" name="redirect_uri" required>
+                        </div>
+                        <div class="form-group">
+                            <label><input type="checkbox" id="clientActive" name="is_active" checked> 启用该客户端</label>
                         </div>
                         <div class="form-buttons">
                             <button type="submit" class="submit-btn">保存</button>

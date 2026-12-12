@@ -65,6 +65,11 @@ class UserInformation:
         return None
     
     @staticmethod
+    def verify_password(username, password):
+        """OAuth 令牌端点使用的别名，语义同 verify_user。"""
+        return UserInformation.verify_user(username, password) is not None
+
+    @staticmethod
     def refresh_user_session(username):
         """
         建议不要直接操作 Redis 里的 session 数据。
@@ -141,6 +146,22 @@ class UserInformation:
             return False, f"更新失败：{str(e)}"
 
     @staticmethod
+    def update_password(username, new_password):
+        """修改登录密码（原项目设置页有输入框但未接后端）。"""
+        user = User.query.filter_by(username=username).first()
+        if not user:
+            return False, "用户不存在"
+        if not new_password or len(new_password) < 6:
+            return False, "密码至少需要 6 位"
+        user.password_hash = generate_password_hash(new_password)
+        try:
+            db.session.commit()
+            return True, "密码修改成功"
+        except Exception as e:
+            db.session.rollback()
+            return False, f"修改失败：{str(e)}"
+
+    @staticmethod
     def manage_oauth_client(action, **kwargs):
         """管理OAuth客户端"""
         try:
@@ -162,14 +183,16 @@ class UserInformation:
                 client = OAuthClient.query.filter_by(client_id=kwargs['client_id']).first()
                 if not client:
                     return False, "OAuth客户端不存在", None
-                    
-                client.name = kwargs['name']
-                client.redirect_uri = kwargs['redirect_uri']
-                
-                # 处理 is_active 字段
-                if 'is_active' in kwargs:
-                    client.is_active = kwargs['is_active']
-                    
+
+                if kwargs.get('name'):
+                    client.name = kwargs['name']
+                if kwargs.get('redirect_uri'):
+                    client.redirect_uri = kwargs['redirect_uri']
+
+                # 仅显式传入时更新；None 会触发 NOT NULL 约束导致编辑失败
+                if kwargs.get('is_active') is not None:
+                    client.is_active = bool(kwargs['is_active'])
+
                 db.session.commit()
                 return True, "OAuth客户端更新成功", client
                 
@@ -342,14 +365,13 @@ def initialize_system(app):
         db.create_all()
         ensure_user_apply_columns(app)  # 确保数据表有新增字段
 
-        redis_store = current_app.config.get('SESSION_REDIS')
-        if redis_store:
-            redis_store.flushdb()  # 注意：清空当前数据库，谨慎调用
-            print("Redis 数据库已清空。")
+        # 一体化版本不清空 Redis：即使配置了 Redis 也只保留会话数据
+        if current_app.config.get('SESSION_REDIS'):
+            print("检测到 Redis，保留已有会话数据。")
         else:
-            print("未配置 SESSION_REDIS，跳过清空 Redis 操作。")
+            print("未配置 Redis，使用无外部依赖模式。")
 
-    print("数据库和 Redis 初始化完成。")
+    print("数据库初始化完成。")
 
 
 def ensure_user_apply_columns(app):

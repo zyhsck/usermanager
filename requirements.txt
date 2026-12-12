@@ -1,0 +1,8 @@
+# 一体化部署所需的最小依赖（无需 Redis / MySQL / 独立数据库服务）
+Flask>=3.0,<4
+Werkzeug>=3.0,<4
+Flask-SQLAlchemy>=3.1
+Flask-CORS>=4.0
+Flask-Babel>=4.0
+PyJWT>=2.8
+python-dotenv>=1.0
